@@ -7,6 +7,12 @@ import path from 'node:path'
 
 const SHELL_WRAPPERS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'])
 
+// PowerShell and cmd run the text after -Command (or /c) as a command line. windowsPayload reads that text.
+export const WINDOWS_WRAPPERS = new Set(['powershell', 'pwsh', 'cmd'])
+
+// PowerShell evaluators run text the reader does not follow (`Invoke-Expression 'git push ...'`).
+const TEXT_EVALUATORS = new Set(['iex', 'invoke-expression', 'invoke-command', 'start-process', 'start-job', 'start'])
+
 const PREFIX_WRAPPERS = new Set([
   'builtin',
   'command',
@@ -72,6 +78,14 @@ const HEREDOC_DATA_CONSUMERS = new Set(['cat', 'git commit'])
 
 // Name given to a command the reader will not follow because nesting is too deep. Guards block it.
 export const OVERFLOW = '<overflow>'
+
+// Name given to a payload the reader cannot follow (unclear PowerShell or cmd text, stdin into a shell, a PowerShell
+// evaluator). Guards block it when the command text names git or a delete.
+export const UNREADABLE = '<unreadable>'
+
+// Name given to a PowerShell payload whose commands are built or decoded at run time: -EncodedCommand (text not
+// visible), `& ( ... )` call expressions, and `::` static calls such as [scriptblock]::Create. Guards block it outright.
+export const OPAQUE = '<opaque>'
 
 export function commandName(token) {
   return path.basename(token.replace(/\\/g, '/')).replace(/\.exe$/i, '').toLowerCase()
@@ -444,6 +458,55 @@ function isDataCommand(raw) {
   return raw.length > 0 && DATA_TOOLS.has(commandName(raw[0].value))
 }
 
+// PowerShell flag `word` names `full` by an unambiguous prefix (-c and -Command, -e and -EncodedCommand, -f and -File).
+function psFlag(full, word) {
+  return /^-[a-z]+$/i.test(word) && full.startsWith(word.slice(1).toLowerCase())
+}
+
+// The text a PowerShell or cmd wrapper runs, from the words after the shell name. Returns { text } when the reader can
+// follow it, { marker } when the payload is unreadable or encoded, or null when the wrapper runs no text here.
+function windowsPayload(name, rest) {
+  if (name === 'cmd') {
+    const flag = rest.findIndex((w) => /^\/[ck]$/i.test(w.value))
+    if (flag === -1) {
+      return null
+    }
+    const text = rest
+      .slice(flag + 1)
+      .map((w) => w.value)
+      .join(' ')
+    // cmd quoting differs from the reader's: ' is literal, ^ escapes, and %VAR% expands. Those payloads are unreadable.
+    return /['^%]/.test(text) ? { marker: UNREADABLE } : { text }
+  }
+
+  if (rest.some((w) => psFlag('encodedcommand', w.value))) {
+    return { marker: OPAQUE }
+  }
+  const command = rest.findIndex((w) => psFlag('command', w.value))
+  if (command === -1) {
+    // -File runs a script whose body is not read here. Without a command flag, a bare word or `-` is a command or
+    // stdin the reader cannot see.
+    if (rest.some((w) => psFlag('file', w.value))) {
+      return null
+    }
+    return rest.some((w) => w.value === '-' || !w.value.startsWith('-')) ? { marker: UNREADABLE } : null
+  }
+  const text = rest
+    .slice(command + 1)
+    .map((w) => w.value)
+    .join(' ')
+  // `-` reads commands from stdin. A here-string (@' or @") is a block the reader does not follow.
+  if (text.trim() === '-' || /@['"]/.test(text)) {
+    return { marker: UNREADABLE }
+  }
+  // `& ( ... )` runs an expression and `::` calls a .NET static method. Either can build a command the reader never sees
+  // (`& ('g'+'it') push`), so they are blocked outright rather than checked by text.
+  if (/&\s*\(|::/.test(text)) {
+    return { marker: OPAQUE }
+  }
+  return { text }
+}
+
 function addCommand(words, raw, depth, found, ctx) {
   const name = commandName(words[0].value)
   found.push({ name, words, raw, unresolved: words[0].expandable })
@@ -457,6 +520,25 @@ function addCommand(words, raw, depth, found, ctx) {
     }
   } else if (name === 'eval') {
     found.push(...findCommands(words.slice(1).map((w) => w.value).join(' '), depth + 1, ctx))
+  } else if (WINDOWS_WRAPPERS.has(name)) {
+    const payload = windowsPayload(name, words.slice(1))
+    if (payload?.text !== undefined) {
+      const nested = findCommands(payload.text, depth + 1, ctx)
+      // A PowerShell variable that starts a statement is an expression, not a command. Only a call through `&` runs
+      // one, so the expanded-name check keeps those and drops the rest (`$env:USERNAME` is not a command name).
+      if (!/&\s*\$/.test(payload.text)) {
+        for (const c of nested) {
+          if (c.unresolved && c.words[0]?.value.startsWith('$')) {
+            c.unresolved = false
+          }
+        }
+      }
+      found.push(...nested)
+    } else if (payload) {
+      found.push({ name: payload.marker, words: [], raw: [], unresolved: false })
+    }
+  } else if (TEXT_EVALUATORS.has(name)) {
+    found.push({ name: UNREADABLE, words: [], raw: [], unresolved: false })
   }
 }
 

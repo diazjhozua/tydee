@@ -8,12 +8,23 @@ import path from 'node:path'
 import {
   addsSecretPath,
   commitOptions,
+  currentBranch,
   gitInvocations,
   pushesProtectedBranch,
   wrapsGitCommit,
   writesProtectedConfig,
 } from './lib/git.mjs'
-import { commandName, findCommands, INTERPRETERS, literalHeredocRanges, OVERFLOW, usesInterpreter } from './lib/shell.mjs'
+import {
+  commandName,
+  findCommands,
+  INTERPRETERS,
+  literalHeredocRanges,
+  OPAQUE,
+  OVERFLOW,
+  UNREADABLE,
+  usesInterpreter,
+  WINDOWS_WRAPPERS,
+} from './lib/shell.mjs'
 
 const BLOCK_MESSAGE = (reason) =>
   `Blocked by .claude/hooks/guard-bash.mjs: ${reason}\n` +
@@ -41,8 +52,7 @@ const COMPOSE_GLOBAL_VALUE_FLAGS = new Set([
   '-f', '--file', '-p', '--project-name', '--profile', '--env-file', '--project-directory', '--ansi', '--progress', '--parallel',
 ])
 const VOLUME_FLAG = (token) => token === '--volumes' || token.startsWith('--volumes=') || (/^-[a-z]+$/i.test(token) && /v/i.test(token))
-const WRAPPER_SHELLS = new Set(['powershell', 'pwsh', 'cmd'])
-// Raw text checks for wrapper shells, which the shell reader does not unwrap.
+// Raw text checks for wrapper shells. The reader unwraps their payloads too; this still covers text it cannot follow.
 const RAW_COLON_SWITCH = /(?<![\w-])(?:--?|\/)(?:p|property|logger|l|dl)[:=]/i
 const RAW_BARE_SWITCH = /(?<![\w-])(?:--?|\/)(?:p|property|logger|l|dl)(?=\s|$)/i
 const RAW_TEST_FLAG = /(?<![\w-])(?:(?:--?|\/)(?:test-?adapter-?path|logger|settings)(?:[:=]|(?=\s|$))|(?:--?|\/)[ls](?=\s|$))/i
@@ -104,7 +114,7 @@ function rawDotnetReason(text) {
 
 // Wrapper shells (powershell, pwsh, cmd) are not unwrapped by the shell reader, so their text is checked directly.
 function rawReason(command, commands) {
-  if (!commands.some((c) => WRAPPER_SHELLS.has(c.name))) {
+  if (!commands.some((c) => WINDOWS_WRAPPERS.has(c.name))) {
     return null
   }
   const text = command.replace(/["'`^]/g, '')
@@ -425,6 +435,18 @@ const DELETE_RECURSIVE_TEXT = [
   /\b(?:remove-item|ri|rd|rmdir|del|erase)\b[^\n;&|]*\s-r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?\b/i,
 ]
 
+// PowerShell and cmd recursive deletes. The rule needs a delete command the reader found, so a grep pattern that
+// contains "-r" is not a delete, and a recursive switch anywhere in the command, so a pipeline such as
+// `Get-ChildItem build -Recurse | Remove-Item` is caught. PowerShell accepts en and em dashes as parameter dashes.
+const WINDOWS_DELETE_NAMES = ['remove-item', 'ri', 'rd', 'rmdir', 'del', 'erase']
+const WINDOWS_RECURSIVE_SWITCH = /(?:^|[\s"'])(?:[-–—]r(?:e(?:c(?:u(?:r(?:se?)?)?)?)?)?|\/s)(?![\w-])/i
+
+function windowsRecursiveDelete(command) {
+  return (
+    WINDOWS_RECURSIVE_SWITCH.test(command) && findCommands(command).some((c) => WINDOWS_DELETE_NAMES.includes(c.name))
+  )
+}
+
 // Text-level recursive delete check, used only as a fallback next to an interpreter or wrapper.
 function textRecursiveRm(command) {
   if (DELETE_RECURSIVE_TEXT.some((re) => re.test(command))) {
@@ -500,7 +522,7 @@ function recursiveDeleteTargets(command, projectDir, home) {
     // A substitution hides its command name from that text check (`echo '$(echo rm) -rf ~' | sh`), so a
     // delete name next to a substitution fails closed too.
     const hiddenDelete = /\$\(|`/.test(command) && mayDeleteRecursively(command)
-    return usesInterpreter(command) && (textRecursiveRm(command) || hiddenDelete)
+    return usesInterpreter(command) && (textRecursiveRm(command) || hiddenDelete || windowsRecursiveDelete(command))
       ? [{ resolved: null, cwd: projectDir }]
       : []
   }
@@ -584,6 +606,26 @@ if (dataReason) {
   block(dataReason)
 }
 
+// PowerShell whose commands are built or hidden at run time (encoded, `& (...)`, `::`) has no checkable text: blocked outright.
+if (commands.some((c) => c.name === OPAQUE)) {
+  block('PowerShell that builds or decodes its commands at run time cannot be checked.')
+}
+
+// A payload the reader cannot follow (cmd quoting, here-strings, stdin into a shell, PowerShell evaluators) is blocked
+// when the command text names git or a delete. Piping into a shell counts as unreadable too.
+const PAYLOAD_RISK = new RegExp(`\\bgit\\b|\\b(?:rm|${WINDOWS_DELETE_NAMES.join('|')})\\b`, 'i')
+const PIPES_INTO_SHELL = /\|\s*(?:\S*[\\/])?(?:powershell|pwsh|cmd|sh|bash|zsh|dash|ksh|fish)(?:\.exe)?(?=[\s;&|)"']|$)/i
+if ((commands.some((c) => c.name === UNREADABLE) || PIPES_INTO_SHELL.test(command)) && PAYLOAD_RISK.test(command)) {
+  block('a shell payload the guard cannot read names git or a delete command.')
+}
+
+const projectDir = path.resolve(process.env.CLAUDE_PROJECT_DIR ?? process.cwd())
+// CLAUDE_PROJECT_DIR stays at the folder the session started in, so in a worktree session it points at the main
+// checkout. The hook input's cwd follows the session into its worktree, so dependency checks use that worktree.
+const hasSessionCwd = typeof input?.cwd === 'string' && input.cwd !== ''
+const sessionCwd = hasSessionCwd ? path.resolve(input.cwd) : projectDir
+const sessionRoot = hasSessionCwd ? worktreeRootOf(sessionCwd) : projectDir
+
 const normalized = command.replace(/["'\\]/g, '')
 const git = normalized
 
@@ -602,7 +644,11 @@ if (
   block('skipping commit hooks is not allowed.')
 }
 
-if (gitInvocations(command).some(({ subcommand, args }) => subcommand === 'push' && pushesProtectedBranch(args))) {
+if (
+  gitInvocations(command).some(
+    ({ subcommand, args }) => subcommand === 'push' && pushesProtectedBranch(args, currentBranch(sessionRoot)),
+  )
+) {
   block('force-pushing to main/master is destructive.')
 }
 
@@ -641,12 +687,6 @@ if (gitInvocations(command).some(({ subcommand, args }) => subcommand === 'add' 
   block('staging secrets or local resume data.')
 }
 
-const projectDir = path.resolve(process.env.CLAUDE_PROJECT_DIR ?? process.cwd())
-// CLAUDE_PROJECT_DIR stays at the folder the session started in, so in a worktree session it points at the main
-// checkout. The hook input's cwd follows the session into its worktree, so dependency checks use that worktree.
-const hasSessionCwd = typeof input?.cwd === 'string' && input.cwd !== ''
-const sessionCwd = hasSessionCwd ? path.resolve(input.cwd) : projectDir
-const sessionRoot = hasSessionCwd ? worktreeRootOf(sessionCwd) : projectDir
 const home = os.homedir()
 
 // A worktree whose client node_modules is a junction shares the main checkout's copy. A dependency

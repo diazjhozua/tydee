@@ -16,6 +16,42 @@ function exitCodeFor(command) {
   return result.status
 }
 
+test('blocks a PowerShell recursive delete reached through a pipeline', () => {
+  assert.equal(exitCodeFor('powershell -Command "Get-ChildItem build -Recurse | Remove-Item"'), 2)
+})
+
+test('blocks a PowerShell recursive switch followed directly by a pipe', () => {
+  assert.equal(exitCodeFor('powershell -Command "Get-ChildItem build -Recurse|Remove-Item"'), 2)
+})
+
+test('blocks a PowerShell recursive delete whose quoted ; hid the switch', () => {
+  assert.equal(exitCodeFor("powershell -Command \"Remove-Item 'a;b' -Recurse\""), 2)
+})
+
+test('blocks a PowerShell recursive switch written with an en dash', () => {
+  assert.equal(exitCodeFor('powershell -Command "Remove-Item build –Recurse"'), 2)
+})
+
+test('blocks a PowerShell recursive delete through the rd alias', () => {
+  assert.equal(exitCodeFor('powershell -Command "rd -r build"'), 2)
+})
+
+test('blocks a cmd recursive delete through rd /s', () => {
+  assert.equal(exitCodeFor('cmd /c "rd /s /q build"'), 2)
+})
+
+test('allows a PowerShell delete without the recursive switch', () => {
+  assert.equal(exitCodeFor('powershell -Command "Remove-Item -Force build.log"'), 0)
+})
+
+test('allows a PowerShell recursive listing that deletes nothing', () => {
+  assert.equal(exitCodeFor('powershell -Command "Get-ChildItem -Recurse build"'), 0)
+})
+
+test('allows grep for a delete name next to a recursive flag', () => {
+  assert.equal(exitCodeFor('powershell -Command "grep -r del src"'), 0)
+})
+
 test('allows grep for an rm pattern in quoted text', () => {
   assert.equal(exitCodeFor('grep -rn "rm -rf" docs'), 0)
 })

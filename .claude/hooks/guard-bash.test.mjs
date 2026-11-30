@@ -44,6 +44,166 @@ function exitCodeInWorktree(command, linked) {
   }
 }
 
+// Runs the guard from a temporary repo whose HEAD holds `head` (a `ref: refs/heads/...` line or a commit id).
+function exitCodeOnBranch(command, head) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-branch-'))
+  fs.mkdirSync(path.join(root, '.git'))
+  fs.writeFileSync(path.join(root, '.git', 'HEAD'), `${head}\n`)
+  try {
+    return exitCodeFor(command, root, root)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}
+
+const MAIN = 'ref: refs/heads/main'
+const FEATURE = 'ref: refs/heads/fix/64-shell-guard'
+const DETACHED = '0123456789abcdef0123456789abcdef01234567'
+
+test('blocks a forced push to main inside powershell -Command', () => {
+  assert.equal(exitCodeFor('powershell -Command "git push --force origin HEAD:main"'), 2)
+})
+
+test('blocks a forced push to main inside pwsh -c', () => {
+  assert.equal(exitCodeFor('pwsh -c git push -f origin main'), 2)
+})
+
+test('blocks a forced push to main inside an unquoted cmd /c', () => {
+  assert.equal(exitCodeFor('cmd /c git push --force origin main'), 2)
+})
+
+test('blocks a commit that skips hooks inside cmd /c', () => {
+  assert.equal(exitCodeFor('cmd /c "git commit --no-verify -m feat"'), 2)
+})
+
+test('blocks a wrapped git commit in powershell, like sh -c', () => {
+  assert.equal(exitCodeFor('powershell -Command "git commit -m \'feat: x\'"'), 2)
+})
+
+test('blocks staging a secret file inside powershell -Command', () => {
+  assert.equal(exitCodeFor('powershell -Command "git add .env"'), 2)
+})
+
+test('blocks a forced push hidden behind the PowerShell call operator', () => {
+  assert.equal(exitCodeFor('powershell -Command "& \'git\' push --force origin main"'), 2)
+})
+
+test('blocks every -EncodedCommand payload', () => {
+  assert.equal(exitCodeFor('powershell -EncodedCommand ZwBpAHQAIABwAHUAcwBoACAALQAtAGYAbwByAGMAZQAgAG8AcgBpAGcAaQBuACAAbQBhAGkAbgA='), 2)
+})
+
+test('blocks a cmd caret that hides a forced push to main', () => {
+  assert.equal(exitCodeFor('cmd /c "git push --force origin ^main"'), 2)
+})
+
+test('blocks a cmd apostrophe that hides a forced push to main', () => {
+  assert.equal(exitCodeFor('cmd /c "echo don\'t & git push --force origin main"'), 2)
+})
+
+test('blocks an unreadable PowerShell evaluator that names a forced push', () => {
+  assert.equal(exitCodeFor('powershell -Command "Invoke-Expression \'git push --force origin main\'"'), 2)
+})
+
+test('blocks an unreadable payload piped into powershell that names git', () => {
+  assert.equal(exitCodeFor('echo "git push --force origin main" | powershell -Command -'), 2)
+})
+
+test('blocks a git command piped into sh', () => {
+  assert.equal(exitCodeFor('echo "git push --force origin main" | sh'), 2)
+})
+
+test('blocks a forced push with no refspec while main is checked out', () => {
+  assert.equal(exitCodeOnBranch('git push --force origin', MAIN), 2)
+})
+
+test('blocks a forced push of HEAD while main is checked out', () => {
+  assert.equal(exitCodeOnBranch('git push --force origin HEAD', MAIN), 2)
+})
+
+test('blocks a forced push of every branch', () => {
+  assert.equal(exitCodeOnBranch('git push --all -f origin', FEATURE), 2)
+})
+
+test('allows a forced push with no refspec from a feature branch', () => {
+  assert.equal(exitCodeOnBranch('git push --force origin', FEATURE), 0)
+})
+
+test('allows a forced push with lease from a feature branch', () => {
+  assert.equal(exitCodeOnBranch('git push --force-with-lease origin', FEATURE), 0)
+})
+
+test('allows a forced push with no refspec from a detached HEAD', () => {
+  assert.equal(exitCodeOnBranch('git push --force origin', DETACHED), 0)
+})
+
+test('allows git status inside powershell -Command', () => {
+  assert.equal(exitCodeFor('powershell -Command "git status"'), 0)
+})
+
+test('allows an unreadable evaluator that names no git or delete', () => {
+  assert.equal(exitCodeFor('powershell -Command "Invoke-Expression \'Get-Date\'"'), 0)
+})
+
+test('allows a cmd echo with an apostrophe', () => {
+  assert.equal(exitCodeFor('cmd /c "echo don\'t"'), 0)
+})
+
+test('allows writing a git command string to a file', () => {
+  assert.equal(exitCodeFor('echo "git push --force origin main" > notes.txt'), 0)
+})
+
+test('allows a PowerShell script file that names no git or delete', () => {
+  assert.equal(exitCodeFor('powershell -ExecutionPolicy Bypass -File scripts/link-worktree-env.ps1 -Worktree .'), 0)
+})
+
+// Like exitCodeOnBranch, but the repo is a linked worktree: its .git is a file that points at a gitdir holding HEAD.
+function exitCodeOnLinkedBranch(command, head) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-linked-'))
+  const gitDir = path.join(root, 'main-repo', 'worktrees', 'linked')
+  fs.mkdirSync(gitDir, { recursive: true })
+  fs.writeFileSync(path.join(gitDir, 'HEAD'), `${head}\n`)
+  const worktree = path.join(root, 'linked')
+  fs.mkdirSync(worktree)
+  fs.writeFileSync(path.join(worktree, '.git'), `gitdir: ${gitDir}\n`)
+  try {
+    return exitCodeFor(command, worktree, worktree)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}
+
+test('blocks a forced push to main from a linked worktree', () => {
+  assert.equal(exitCodeOnLinkedBranch('git push --force origin', MAIN), 2)
+})
+
+test('allows a forced push from a linked worktree on a feature branch', () => {
+  assert.equal(exitCodeOnLinkedBranch('git push --force origin', FEATURE), 0)
+})
+
+test('blocks a forced push through a glob refspec that covers main', () => {
+  assert.equal(exitCodeOnBranch('git push --force origin refs/heads/*:refs/heads/*', FEATURE), 2)
+})
+
+test('blocks a forced push to main when an option value precedes the remote', () => {
+  assert.equal(exitCodeOnBranch('git push -o ci --force origin', MAIN), 2)
+})
+
+test('blocks git piped into sh followed by a semicolon', () => {
+  assert.equal(exitCodeFor('echo "git push --force origin main" | sh;'), 2)
+})
+
+test('blocks a PowerShell expression that builds git at run time', () => {
+  assert.equal(exitCodeFor('powershell -Command "& (\'g\'+\'it\') push --force origin main"'), 2)
+})
+
+test('blocks a PowerShell .NET static call even when it names no git', () => {
+  assert.equal(exitCodeFor('powershell -Command "[scriptblock]::Create(\'Get-Date\')"'), 2)
+})
+
+test('allows a PowerShell variable expression', () => {
+  assert.equal(exitCodeFor('powershell -Command "$env:USERNAME"'), 0)
+})
+
 test('allows a quoted glob-looking string that is a whole word', () => {
   assert.equal(exitCodeFor('f(g("[role]"))'), 0)
 })
