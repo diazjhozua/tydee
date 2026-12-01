@@ -36,6 +36,19 @@ test('allows the example env file', () => {
   assert.equal(exitCodeFor('.env.example'), 0)
 })
 
+test('blocks secret names that Windows stores as the real secret file', () => {
+  assert.equal(exitCodeFor('.env.'), 2)
+  assert.equal(exitCodeFor('.env '), 2)
+  assert.equal(exitCodeFor('.env::$DATA'), 2)
+  assert.equal(exitCodeFor('src/Web.Api/appsettings.Development.json '), 2)
+  assert.equal(exitCodeFor('src/Web.Api/appsettings.Development.json::$DATA'), 2)
+  assert.equal(exitCodeFor('certs/server.key.'), 2)
+})
+
+test('allows the example env file written with a trailing dot', () => {
+  assert.equal(exitCodeFor('.env.example.'), 0)
+})
+
 test('blocks key, certificate, and local appsettings files', () => {
   assert.equal(exitCodeFor('certs/server.pem'), 2)
   assert.equal(exitCodeFor('certs/server.key'), 2)
