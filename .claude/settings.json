@@ -26,6 +26,14 @@
       "Bash(powershell -ExecutionPolicy Bypass -File scripts\\link-worktree-env.ps1)",
       "Bash(powershell -ExecutionPolicy Bypass -File scripts\\link-worktree-env.ps1 -Worktree *)"
     ],
+    "ask": [
+      "Edit(/.git/**)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/.claude/settings.local.json)",
+      "Edit(/.claude/hooks/**)",
+      "Edit(/.claude/skills/**)",
+      "Edit(/.claude/agents/**)"
+    ],
     "deny": [
       "Read(./.env*)",
       "Read(./src/Web.Client/.env*)",

@@ -316,6 +316,23 @@ test('blocks staging secrets, including forms that used to pass', () => {
   assert.equal(exitCodeFor('git add .claude/plans/notes.md'), 2)
 })
 
+test('blocks staging a secret alias or a local-only file in other case or with a trailing dot', () => {
+  assert.equal(exitCodeFor('git add .env.'), 2)
+  assert.equal(exitCodeFor('git add .CLAUDE/settings.local.json'), 2)
+  assert.equal(exitCodeFor('git add .claude/settings.local.json.'), 2)
+})
+
+test('blocks staging a local-only file through an alternate stream, a trailing-dot folder, or a dot part', () => {
+  assert.equal(exitCodeFor("git add '.claude/settings.local.json::$DATA'"), 2)
+  assert.equal(exitCodeFor('git add .claude/plans./x.md'), 2)
+  assert.equal(exitCodeFor('git add .claude/cache./x'), 2)
+  assert.equal(exitCodeFor('git add .claude/./settings.local.json'), 2)
+})
+
+test('allows staging a file that only looks like a local-only file', () => {
+  assert.equal(exitCodeFor('git add .claude/settings.local.json.bak'), 0)
+})
+
 // Config: reads pass; writes to aliases or core.hookspath are blocked.
 test('allows reading an alias', () => {
   assert.equal(exitCodeFor('git config --get alias.co'), 0)
