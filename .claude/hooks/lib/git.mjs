@@ -9,10 +9,13 @@ import { isLocalOnlyPath, isSecretBasename } from './secrets.mjs'
 const GLOBAL_OPTIONS_WITH_VALUE = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--exec-path'])
 // Shells and runners whose text can hold a git command. PowerShell and cmd come from the shared reader.
 const SHELL_LIKE = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'eval', 'xargs', 'su', 'ssh', ...WINDOWS_WRAPPERS])
-// `git push` options that take a separate value. That value is not the remote or a refspec.
-const PUSH_VALUE_OPTIONS = new Set(['-o', '--push-option', '--receive-pack', '--exec', '--repo'])
 const EMPTY_WORD = { value: '', expandable: false }
-const PUSH_FORCE_FLAGS = new Set(['--force', '-f', '--force-with-lease', '--mirror', '--delete'])
+// `git push` long options that take a separate value (that value is not the remote or a refspec), and the long
+// options that force a push or push every branch. Git accepts any unique prefix of a long option, so these are
+// matched by prefix (see longOptionMatches).
+const PUSH_VALUE_LONG = ['--push-option', '--receive-pack', '--exec', '--repo', '--recurse-submodules']
+const PUSH_FORCE_LONG = ['--force', '--force-with-lease', '--mirror', '--delete']
+const PUSH_ALL_LONG = ['--all', '--mirror']
 const CONFIG_READ_FLAGS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l'])
 
 // Every git invocation in the command, with global options skipped. `args` are the words after
@@ -26,7 +29,8 @@ export function gitInvocations(command) {
       while (k < args.length && args[k].value.startsWith('-')) {
         k += GLOBAL_OPTIONS_WITH_VALUE.has(args[k].value) ? 2 : 1
       }
-      return { subcommand: args[k]?.value ?? '', args: args.slice(k + 1) }
+      // `globals` are the options before the subcommand (-C, -c, --git-dir, ...). They can move the target repo or config.
+      return { subcommand: args[k]?.value ?? '', args: args.slice(k + 1), globals: args.slice(0, k) }
     })
 }
 
@@ -96,46 +100,86 @@ export function currentBranch(dir) {
   }
 }
 
-// `git push` to a protected branch with a force-style flag or a `+` refspec. Only refspecs whose
-// destination is main or master count, so `fix/main-menu` is not treated as main. `HEAD` as a destination, or a
-// forced push with no refspec, pushes the current branch: `branch` is that name (see currentBranch). An unknown
-// branch counts as protected.
+// `git push` to a protected branch: a forced push (-f, --force, --force-with-lease, --mirror, -d, --delete), a `+`
+// refspec, or a deletion such as `:main`. Every operand is a candidate destination, the first included, so a refspec
+// in the remote's position (`push -f HEAD:main`, remote omitted) still counts. Only destinations of main or master
+// count, so `fix/main-menu` is not treated as main. `HEAD` as a destination, or a forced push with at most a remote,
+// pushes the current branch: `branch` is that name (see currentBranch). An unknown branch counts as protected.
 export function pushesProtectedBranch(args, branch) {
+  const { forced, allBranches, operands } = parsePush(args)
+  // A glob destination such as refs/heads/* can match main, so it counts as protected. An empty destination is the
+  // bare `:` refspec (matching branches), which a forced push can overwrite main with.
+  const isProtected = (name) =>
+    name === undefined || name === '' || name === 'main' || name === 'master' || Boolean(name?.includes('*'))
+
+  // --all and --mirror push every branch, main included, so a forced one counts without a refspec.
+  if (forced && allBranches) {
+    return true
+  }
+  // At most one operand (the remote, or nothing) is a forced push of the current branch.
+  if (forced && operands.length <= 1 && isProtected(branch)) {
+    return true
+  }
+
+  return operands.some((operand) => {
+    const destination = destinationOf(operand, branch)
+    // `:main` deletes main, which is destructive without force too. A bare `:` has no destination, so it needs force.
+    const deletes = /^\+?:/.test(operand) && destination !== ''
+    return (forced || operand.startsWith('+') || deletes) && isProtected(destination)
+  })
+}
+
+// True when the push can overwrite or delete remote refs: a forced flag, a `+` refspec, or a deletion or matching
+// refspec. A repo, config, or directory redirect makes such a push unverifiable, so the guard blocks it.
+export function pushIsForcing(args) {
+  const { forced, operands } = parsePush(args)
+  return forced || operands.some((operand) => operand.startsWith('+') || /^:/.test(operand))
+}
+
+// Parsed `git push` arguments: whether a forcing flag (or a unique prefix of one) is present, whether every branch is
+// pushed, and the operands (remote and refspecs) left after option values.
+function parsePush(args) {
   const values = args.map((a) => a.value)
-  // -f can sit in a short cluster such as -fu or -uf.
-  const forced = values.some(
-    (v) => PUSH_FORCE_FLAGS.has(v) || v.startsWith('--force-with-lease=') || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(v),
-  )
-  // Operands after the option values: the first is the remote, the rest are refspecs.
+  // -f or -d can sit in a short cluster such as -fu, -uf, or -du.
+  const forced = values.some((v) => longOptionMatches(v, PUSH_FORCE_LONG) || /^-[a-zA-Z]*[fd][a-zA-Z]*$/.test(v))
+  const allBranches = values.some((v) => longOptionMatches(v, PUSH_ALL_LONG))
   const operands = []
   for (let k = 0; k < values.length; k++) {
-    if (PUSH_VALUE_OPTIONS.has(values[k])) {
+    if (takesPushValue(values[k])) {
       k++
     } else if (!values[k].startsWith('-')) {
       operands.push(values[k])
     }
   }
-  const refspecs = operands.slice(1)
-  // A glob destination such as refs/heads/* can match main, so it counts as protected.
-  const isProtected = (name) => name === undefined || name === 'main' || name === 'master' || Boolean(name?.includes('*'))
+  return { forced, allBranches, operands }
+}
 
-  // --all and --mirror push every branch, main included, so a forced one counts without a refspec.
-  if (forced && (values.includes('--all') || values.includes('--mirror'))) {
+// Options that consume the next word: -o, and a short cluster ending in o (-fo), and a PUSH_VALUE_LONG name by prefix.
+// `--name=value` carries its own value and consumes nothing.
+function takesPushValue(v) {
+  if (/^-[a-zA-Z]*o$/.test(v)) {
     return true
   }
-  if (forced && refspecs.length === 0) {
-    return isProtected(branch)
-  }
+  return v.length > 2 && v.startsWith('--') && !v.includes('=') && PUSH_VALUE_LONG.some((name) => name.startsWith(v))
+}
 
-  return refspecs.some((refspec) => {
-    const source = refspec.replace(/^\+/, '')
-    const destination = (source.includes(':') ? source.slice(source.lastIndexOf(':') + 1) : source).replace(
-      /^refs\/heads\//,
-      '',
-    )
-    const target = destination === 'HEAD' ? branch : destination
-    return (forced || refspec.startsWith('+')) && isProtected(target)
-  })
+// Git takes a long option by any unique prefix (`--del` is `--delete`, `--al` is `--all`). The token matches when its
+// name (before any `=`) is a prefix of one of `names`. A prefix git would reject as ambiguous matches too, so that only
+// over-blocks.
+function longOptionMatches(token, names) {
+  const name = token.split('=')[0]
+  return name.startsWith('--') && name.length > 2 && names.some((n) => n.startsWith(name))
+}
+
+// Branch a refspec writes to: a leading `+` and the source side are dropped, `refs/heads/` is stripped, and `HEAD`
+// means the current branch. A bare operand is its own destination.
+function destinationOf(refspec, branch) {
+  const source = refspec.replace(/^\+/, '')
+  const destination = (source.includes(':') ? source.slice(source.lastIndexOf(':') + 1) : source).replace(
+    /^refs\/heads\//,
+    '',
+  )
+  return destination === 'HEAD' ? branch : destination
 }
 
 // `git config` writes (not reads) that change aliases or core.hookspath.
@@ -146,20 +190,46 @@ export function writesProtectedConfig(args) {
   return args.some((a) => !a.value.startsWith('-') && /^(alias\.|core\.hookspath$)/i.test(a.value))
 }
 
-// `git add` of a secret or local-only path.
-export function addsSecretPath(args) {
+// `git add` of a secret or local-only path, or an add the guard cannot check. A forced add (-f) stages ignored files, so
+// with -f a stage-all flag (-A, --all), a pathspec file, a pathspec that is not one plain file (`.`, a glob, a
+// directory, a missing path), or a redirect (`redirected`: -C, -c, GIT_DIR, or a cd) is blocked. An expansion can
+// supply a flag or a path the guard cannot see, so any expandable word is blocked. Unforced -A and `.` stay allowed:
+// gitignore keeps secrets out of them.
+export function addsSecretPath(args, root, redirected) {
+  if (args.some((a) => a.expandable)) {
+    return true
+  }
+  const forced = args.some((a) => longOptionMatches(a.value, ['--force']) || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(a.value))
+  if (forced) {
+    const stagesAll = args.some((a) => longOptionMatches(a.value, ['--all']) || /^-[a-zA-Z]*A[a-zA-Z]*$/.test(a.value))
+    const pathsFromFile = args.some((a) => longOptionMatches(a.value, ['--pathspec-from-file']))
+    if (redirected || stagesAll || pathsFromFile) {
+      return true
+    }
+  }
   return args.some((a) => {
     if (a.value.startsWith('-')) {
       return false
     }
-    // A substitution decides the path at run time, so it cannot be checked here.
-    if (a.expandable && /\$\(|`|\$\{/.test(a.value)) {
-      return true
-    }
-    const normalized = a.value.replace(/\\/g, '/').replace(/^\.\//, '')
+    // Backslashes are slashes, and `.`, `..`, and doubled slashes are resolved, so `.claude/hooks/../settings.local.json`
+    // is checked as `.claude/settings.local.json`.
+    const normalized = path.posix.normalize(a.value.replace(/\\/g, '/'))
     const base = normalized.split('/').pop()
-    return isSecretBasename(base) || isLocalOnlyPath(normalized)
+    return isSecretBasename(base) || isLocalOnlyPath(normalized) || (forced && isNonFilePathspec(normalized, root))
   })
+}
+
+// A forced-add pathspec that is not one existing regular file under `root`: `.`, magic (`:`), a glob, a directory,
+// or a missing path. When the file cannot be checked (no root, unreadable), it fails closed.
+function isNonFilePathspec(normalized, root) {
+  if (normalized === '' || normalized === '.' || normalized.startsWith(':') || /[*?[]/.test(normalized)) {
+    return true
+  }
+  try {
+    return !fs.statSync(path.resolve(root, normalized)).isFile()
+  } catch {
+    return true
+  }
 }
 
 // `git log` and `git ls-files` take paths and patterns as data: `git log --grep=commit -- scripts/sh` runs no shell.
