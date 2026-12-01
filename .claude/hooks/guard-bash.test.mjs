@@ -333,6 +333,82 @@ test('allows staging a file that only looks like a local-only file', () => {
   assert.equal(exitCodeFor('git add .claude/settings.local.json.bak'), 0)
 })
 
+// A temp project with a directory and one plain file, so the forced-add checks see real paths.
+function exitCodeInFixture(command) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-add-'))
+  fs.mkdirSync(path.join(root, 'src'))
+  fs.writeFileSync(path.join(root, 'plain.txt'), 'x')
+  try {
+    return exitCodeFor(command, root)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+}
+
+test('blocks a forced add that can reach gitignored secrets', () => {
+  assert.equal(exitCodeInFixture('git add -f .'), 2)
+  assert.equal(exitCodeInFixture('git add -f -A'), 2)
+  assert.equal(exitCodeInFixture('git add -A -f'), 2)
+  assert.equal(exitCodeInFixture('git add -f src/*.cs'), 2)
+  assert.equal(exitCodeInFixture('git add -f src'), 2)
+  assert.equal(exitCodeInFixture('git add -f missing.txt'), 2)
+})
+
+test('blocks the stage alias the same as add', () => {
+  assert.equal(exitCodeFor('git stage -f .env'), 2)
+  assert.equal(exitCodeFor('git stage .env'), 2)
+  assert.equal(exitCodeInFixture('git stage -f .'), 2)
+})
+
+test('allows an unforced add of everything and a forced add of one plain file', () => {
+  assert.equal(exitCodeInFixture('git add -A'), 0)
+  assert.equal(exitCodeInFixture('git add .'), 0)
+  assert.equal(exitCodeInFixture('git add -f plain.txt'), 0)
+  assert.equal(exitCodeInFixture('git stage plain.txt'), 0)
+})
+
+test('blocks a forced add written with an abbreviated long option', () => {
+  assert.equal(exitCodeInFixture('git add --fo .'), 2)
+  assert.equal(exitCodeInFixture('git add --forc -A .'), 2)
+  assert.equal(exitCodeInFixture('git stage --fo .'), 2)
+  assert.equal(exitCodeInFixture('git add --al -f'), 2)
+})
+
+test('blocks a forced add that reads its pathspec from a file', () => {
+  assert.equal(exitCodeInFixture('git add -f --pathspec-from-file=list.txt'), 2)
+  assert.equal(exitCodeInFixture('git add -f --pathspec-from-file list.txt'), 2)
+})
+
+test('checks secret and local-only paths after resolving dot segments and doubled slashes', () => {
+  assert.equal(exitCodeFor('git add .claude/hooks/../settings.local.json'), 2)
+  assert.equal(exitCodeFor('git add .claude//settings.local.json'), 2)
+  assert.equal(exitCodeFor('git add .claude/./plans/notes.md'), 2)
+})
+
+test('blocks an add whose flag or path is a shell expansion', () => {
+  assert.equal(exitCodeInFixture('F=-f; git add $F .'), 2)
+  assert.equal(exitCodeInFixture('git add "$FILE"'), 2)
+})
+
+test('blocks a forced add that runs under a cd, -C, or GIT_DIR, and allows an unforced one', () => {
+  assert.equal(exitCodeInFixture('cd src && git add -f plain.txt'), 2)
+  assert.equal(exitCodeInFixture('git -C src add -f plain.txt'), 2)
+  assert.equal(exitCodeInFixture('GIT_DIR=src/.git git add -f plain.txt'), 2)
+  assert.equal(exitCodeInFixture('cd src && git add plain.txt'), 0)
+  assert.equal(exitCodeInFixture('git -C src add plain.txt'), 0)
+})
+
+test('resolves a forced add pathspec from the session directory, not the worktree root', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'guard-cwd-'))
+  fs.writeFileSync(path.join(root, 'shared'), 'x')
+  fs.mkdirSync(path.join(root, 'sub', 'shared'), { recursive: true })
+  try {
+    assert.equal(exitCodeFor('git add -f shared', root, path.join(root, 'sub')), 2)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 // Config: reads pass; writes to aliases or core.hookspath are blocked.
 test('allows reading an alias', () => {
   assert.equal(exitCodeFor('git config --get alias.co'), 0)
@@ -445,6 +521,57 @@ test('blocks secrets staged through a command substitution or backticks', () => 
 test('blocks a force push to main with a clustered -f flag', () => {
   assert.equal(exitCodeFor('git push -fu origin main'), 2)
   assert.equal(exitCodeFor('git push -uf origin HEAD:main'), 2)
+})
+
+test('blocks a forced push to main with the remote omitted', () => {
+  assert.equal(exitCodeFor('git push -f HEAD:main'), 2)
+  assert.equal(exitCodeFor('git push --force HEAD:refs/heads/master'), 2)
+})
+
+test('blocks a + refspec from HEAD to main', () => {
+  assert.equal(exitCodeFor('git push origin +HEAD:main'), 2)
+})
+
+test('blocks deleting main without force, and short -d deletes', () => {
+  assert.equal(exitCodeFor('git push origin :main'), 2)
+  assert.equal(exitCodeFor('git push origin :refs/heads/master'), 2)
+  assert.equal(exitCodeFor('git push -d origin main'), 2)
+})
+
+test('allows deleting a feature branch and forcing a feature branch with the remote named', () => {
+  assert.equal(exitCodeFor('git push origin :fix/65-example'), 0)
+  assert.equal(exitCodeFor('git push -f origin HEAD:fix/65-example'), 0)
+})
+
+test('blocks long-option prefixes of a forcing or all-branch option', () => {
+  assert.equal(exitCodeFor('git push --del origin main'), 2)
+  assert.equal(exitCodeFor('git push --force-w origin HEAD:main'), 2)
+  assert.equal(exitCodeFor('git push --mirr origin'), 2)
+  assert.equal(exitCodeFor('git push --al -f origin'), 2)
+})
+
+test('blocks a bare colon refspec under force, and allows it without', () => {
+  assert.equal(exitCodeFor('git push -f origin :'), 2)
+  assert.equal(exitCodeFor('git push origin :'), 0)
+})
+
+test('reads a separate --recurse-submodules value as an argument, not as the remote', () => {
+  assert.equal(exitCodeOnBranch('git push --recurse-submodules no -f origin', MAIN), 2)
+  assert.equal(exitCodeOnBranch('git push --recurse-submodules no -f origin', FEATURE), 0)
+})
+
+test('blocks a push whose refspec or flag is a shell expansion', () => {
+  assert.equal(exitCodeFor('git push -f origin $(echo main)'), 2)
+  assert.equal(exitCodeFor('git push -f origin `echo main`'), 2)
+  assert.equal(exitCodeFor('git push origin "$BRANCH"'), 2)
+})
+
+test('blocks a forcing push that a repo, config, env, or directory redirect moves off the session branch', () => {
+  assert.equal(exitCodeFor('git -C ../main push -f origin'), 2)
+  assert.equal(exitCodeFor('git -c push.default=matching push -f origin'), 2)
+  assert.equal(exitCodeFor('GIT_DIR=../main/.git git push -f origin'), 2)
+  assert.equal(exitCodeFor('cd ../main && git push -f origin'), 2)
+  assert.equal(exitCodeFor('git -C ../main push origin main'), 0)
 })
 
 test('blocks a command nested too deeply to check', () => {

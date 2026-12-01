@@ -11,6 +11,7 @@ import {
   currentBranch,
   gitInvocations,
   pushesProtectedBranch,
+  pushIsForcing,
   wrapsGitCommit,
   writesProtectedConfig,
 } from './lib/git.mjs'
@@ -644,8 +645,27 @@ if (
   block('skipping commit hooks is not allowed.')
 }
 
+// Directory changes and env vars that point git at another repo or ref namespace move the target away from the session
+// root, which the branch and secret checks read. A forced push or forced add under one of them is blocked.
+const CWD_MOVERS = new Set(['cd', 'pushd', 'popd', 'set-location', 'push-location', 'pop-location', 'chdir', 'sl'])
+const GIT_TARGET_ENV = /\bGIT_(?:DIR|WORK_TREE|COMMON_DIR|NAMESPACE|INDEX_FILE|OBJECT_DIRECTORY)\b/i
+const movesGitTarget =
+  findCommands(command).some((c) => CWD_MOVERS.has(c.name?.toLowerCase())) || GIT_TARGET_ENV.test(command)
+const gitCommands = gitInvocations(command)
+
+// An expansion can supply a branch, a remote, or a flag the guard cannot see.
+if (gitCommands.some(({ subcommand, args }) => subcommand === 'push' && args.some((a) => a.expandable))) {
+  block('a git push with a shell expansion cannot be checked against main/master.')
+}
 if (
-  gitInvocations(command).some(
+  gitCommands.some(
+    ({ subcommand, globals, args }) => subcommand === 'push' && (globals.length > 0 || movesGitTarget) && pushIsForcing(args),
+  )
+) {
+  block('a forced push from another directory, repo, or config cannot be checked against main/master.')
+}
+if (
+  gitCommands.some(
     ({ subcommand, args }) => subcommand === 'push' && pushesProtectedBranch(args, currentBranch(sessionRoot)),
   )
 ) {
@@ -683,8 +703,13 @@ if (/\bnpm\b[^\n]*\s--(script-shell|node-options|userconfig|globalconfig)\b/.tes
   block('npm config flags can execute arbitrary code.')
 }
 
-if (gitInvocations(command).some(({ subcommand, args }) => subcommand === 'add' && addsSecretPath(args))) {
-  block('staging secrets or local resume data.')
+if (
+  gitCommands.some(
+    ({ subcommand, globals, args }) =>
+      (subcommand === 'add' || subcommand === 'stage') && addsSecretPath(args, sessionCwd, globals.length > 0 || movesGitTarget),
+  )
+) {
+  block('staging secrets, or an add the guard cannot check (an expansion, or a forced add under -C, a cd, or GIT_DIR).')
 }
 
 const home = os.homedir()
