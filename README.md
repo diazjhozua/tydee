@@ -66,19 +66,37 @@ See [deployment](#deployment) for notes on running it on a live system.
    cd tydee
    ```
 
-2. Start PostgreSQL. The compose file creates the `tydee` database and user, and
-   optionally Seq for logs at http://localhost:8081:
+2. Create the local config, then start PostgreSQL. Compose reads the database password from the
+   gitignored `.env`. The link script creates it once in the main checkout. It writes the same
+   password into the API config only when that file is missing:
+
+   ```
+   powershell -ExecutionPolicy Bypass -File scripts\link-worktree-env.ps1
+   ```
+
+   The compose file creates the `tydee` database and user, and optionally Seq for logs at
+   http://localhost:8081. Compose refuses to start without `.env`:
 
    ```
    docker compose up -d postgres
    docker compose up -d seq
    ```
 
-   Point the API at the database with:
+   The port is published on 127.0.0.1 only. Point the API at the database with the same password:
 
    ```
-   ConnectionStrings__Database=Host=localhost;Port=5432;Database=tydee;Username=tydee;Password=Tydee_Dev123!
+   ConnectionStrings__Database=Host=localhost;Port=5432;Database=tydee;Username=tydee;Password=<TYDEE_DB_PASSWORD from .env>
    ```
+
+   A database created before this change keeps its old password. Set the new one once, with the
+   container running:
+
+   ```
+   docker compose exec postgres psql -U tydee -d tydee -c "ALTER USER tydee PASSWORD '<TYDEE_DB_PASSWORD from .env>';"
+   ```
+
+   Then change `Password=` in the gitignored `src/Web.Api/appsettings.Development.json` to the same
+   value. The link script never overwrites an existing file.
 
 3. Configure the API. `Jwt:Secret` and `EmailVerification:CodeSecret` must each be at least
    32 characters; the API will not start without the code secret, which keys the HMAC of

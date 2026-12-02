@@ -34,7 +34,7 @@ npm --prefix src/Web.Client test -- lib/utils/currency.test.ts
 npm --prefix tests/e2e test                          # Playwright (Docker + Chromium)
 ```
 
-Local setup needs `ConnectionStrings:Database`, `Jwt:Secret`, and `EmailVerification:CodeSecret` (each at least 32 characters; the last keys the HMAC of verification codes, and the API will not start without it). They come from `src/Web.Api/appsettings.Development.json` (gitignored, contains secrets) or user secrets. Start PostgreSQL with `docker compose up -d postgres`, then `dotnet run --project src/Web.Api`; migrations apply on every startup.
+Local setup needs `ConnectionStrings:Database`, `Jwt:Secret`, and `EmailVerification:CodeSecret` (each at least 32 characters; the last keys the HMAC of verification codes, and the API will not start without it). They come from `src/Web.Api/appsettings.Development.json` (gitignored, contains secrets) or user secrets. Start PostgreSQL with `docker compose up -d postgres` (compose reads `TYDEE_DB_PASSWORD` from the gitignored `.env`, which `scripts/link-worktree-env.ps1` creates once in the main checkout), then `dotnet run --project src/Web.Api`; migrations apply on every startup.
 
 ## Architecture
 
