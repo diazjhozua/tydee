@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.33.9](https://github.com/diazjhozua/tydee/compare/v1.33.8...v1.33.9) (2026-12-02)
+
+
+### Bug Fixes
+
+* **auth:** block next redirects that leave the app origin ([14496f4](https://github.com/diazjhozua/tydee/commit/14496f4bba0c0bdef36c5ff187a4299498d6f82a))
+
 ## [1.33.8](https://github.com/diazjhozua/tydee/compare/v1.33.7...v1.33.8) (2026-12-02)
 
 
