@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.33.8](https://github.com/diazjhozua/tydee/compare/v1.33.7...v1.33.8) (2026-12-02)
+
+
+### Bug Fixes
+
+* **dev:** bind dev postgres to loopback and move its password to .env ([77eaa41](https://github.com/diazjhozua/tydee/commit/77eaa41bf4fd2b0097e1a586803cdd1e7e3aab4d))
+* **dev:** bind dev postgres to loopback and read its password from .env ([7740fd2](https://github.com/diazjhozua/tydee/commit/7740fd23f87e514ebcba8434ec61ecdf8b27cf44))
+
 ## [1.33.7](https://github.com/diazjhozua/tydee/compare/v1.33.6...v1.33.7) (2026-11-27)
 
 
