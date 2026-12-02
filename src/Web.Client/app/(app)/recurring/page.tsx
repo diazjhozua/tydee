@@ -74,7 +74,7 @@ export default function RecurringExpensesPage() {
                 <Money value={template.amount} currency={currency} size="sm" hideable />
               </button>
               <Button
-                render={<Link href={`/recurring/${template.id}`} />}
+                render={<Link href={`/recurring/${encodeURIComponent(template.id)}`} />}
                 nativeButton={false}
                 size="sm"
                 variant="outline"
