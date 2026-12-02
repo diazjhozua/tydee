@@ -28,7 +28,8 @@ node_modules is never shared or linked. Each worktree installs its own copy with
 in one session would rewrite packages for every other session sharing it.
 
 .PARAMETER Worktree
-Path to one worktree. Omit it to link every worktree in `git worktree list`.
+Path to one worktree. It must be listed by `git worktree list`; any other path is refused
+and nothing is linked. Omit it to link every worktree in `git worktree list`.
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File scripts\link-worktree-env.ps1
@@ -101,7 +102,17 @@ $localFiles = @(
 $warnPasswordMismatch = (-not (Test-Path $envFile)) -and (Test-Path (Join-Path $main "src\Web.Api\appsettings.Development.json"))
 
 if ($Worktree) {
-    $targets = @((Resolve-Path $Worktree).Path)
+    # Only a worktree git lists may receive the secrets. git prints C:/ paths and Resolve-Path
+    # prints C:\ paths, so both sides are normalized before comparing. String methods only:
+    # constrained language mode blocks [System.IO.Path] calls.
+    $requested = (Resolve-Path $Worktree).Path.Replace('/', '\').TrimEnd('\')
+    $listed = $all | ForEach-Object { $_.Replace('/', '\').TrimEnd('\') }
+
+    if (-not ($listed | Where-Object { $_ -ieq $requested })) {
+        throw "Refusing '$requested': git worktree list does not list it. Create it with EnterWorktree or git worktree add first."
+    }
+
+    $targets = @($requested)
 } else {
     $targets = $all | Select-Object -Skip 1 | ForEach-Object { (Resolve-Path $_).Path }
 }
