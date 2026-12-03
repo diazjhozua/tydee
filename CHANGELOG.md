@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.33.10](https://github.com/diazjhozua/tydee/compare/v1.33.9...v1.33.10) (2026-12-03)
+
+
+### Bug Fixes
+
+* **scripts:** keep dev secrets out of unlisted worktrees ([190a855](https://github.com/diazjhozua/tydee/commit/190a85511930f8e68ab12133545836b1285ef6df))
+* **scripts:** refuse worktrees git does not list ([d4c4bb7](https://github.com/diazjhozua/tydee/commit/d4c4bb74b21288dedc669691a180cf8d39303299))
+
 ## [1.33.9](https://github.com/diazjhozua/tydee/compare/v1.33.8...v1.33.9) (2026-12-02)
 
 
