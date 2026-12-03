@@ -9,4 +9,4 @@ permissions:
 
 jobs:
   lint:
-    uses: diazjhozua/relcut/.github/workflows/lint-pr.yml@v1
+    uses: diazjhozua/relcut/.github/workflows/lint-pr.yml@174a0407671614f92868e2d9fce25a00d713de75 # v1.2.1
