@@ -22,6 +22,7 @@ jobs:
   close-released-issues:
     # Runs on every push to main, not only when a release is cut. A release push closes
     # Refs issues with a release note; any other push closes them with a merge note.
+    # Refs are honored only from PR authors with triage or higher on the repo.
     needs: release
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
@@ -63,27 +64,45 @@ jobs:
           fi
 
           for sha in $(git log --first-parent --format=%H "$prev_tag..$end_ref"); do
-            bodies=$(gh api "repos/$REPO/commits/$sha/pulls" --jq '.[] | select(.merged_at != null) | .body // ""')
-            issues=$(grep -oE 'Refs #[0-9]+' <<< "$bodies" | grep -oE '[0-9]+' | sort -un || true)
-            for n in $issues; do
-              state=$(gh api "repos/$REPO/issues/$n" --jq 'select(.pull_request == null) | .state' 2>/dev/null || true)
-              if [ "$state" != "open" ]; then
-                echo "Skip #$n (state: ${state:-not an open issue})"
+            # Capture first so a failed API call fails the job, as the old bodies=$(...) did.
+            prs=$(gh api "repos/$REPO/commits/$sha/pulls" --jq '.[] | select(.merged_at != null) | {login: .user.login, body: (.body // "")} | @json')
+            while IFS= read -r pr; do
+              login=$(jq -r .login <<< "$pr")
+              body=$(jq -r .body <<< "$pr")
+              issues=$(grep -oE 'Refs #[0-9]+' <<< "$body" | grep -oE '[0-9]+' | sort -un || true)
+              if [ -z "$issues" ]; then
                 continue
               fi
-              if [ "$RELEASE_CREATED" = "true" ]; then
-                note="Released in $TAG_NAME: $RELEASE_URL"
-              else
-                note="Merged to main in $SERVER_URL/$REPO/commit/$sha"
-              fi
-              # Skip when this note is already on the issue. Otherwise a reopened issue would be
-              # closed again on every later push until the next release.
-              comments=$(gh api --paginate "repos/$REPO/issues/$n/comments" --jq '.[].body')
-              if grep -qF "$note" <<< "$comments"; then
-                echo "Skip #$n (already noted: $note)"
-                continue
-              fi
-              gh issue comment "$n" --repo "$REPO" --body "$note"
-              gh issue close "$n" --repo "$REPO" --reason completed
-            done
+              # Honor Refs only from authors who can triage the repo. Otherwise anyone able to get
+              # a PR merged could close any open issue. A failed lookup yields no role and is skipped.
+              role=$(gh api "repos/$REPO/collaborators/$login/permission" --jq .role_name 2>/dev/null || true)
+              case "$role" in
+                admin|maintain|write|triage) ;;
+                *)
+                  echo "Skip PR by $login (role: ${role:-none})"
+                  continue
+                  ;;
+              esac
+              for n in $issues; do
+                state=$(gh api "repos/$REPO/issues/$n" --jq 'select(.pull_request == null) | .state' 2>/dev/null || true)
+                if [ "$state" != "open" ]; then
+                  echo "Skip #$n (state: ${state:-not an open issue})"
+                  continue
+                fi
+                if [ "$RELEASE_CREATED" = "true" ]; then
+                  note="Released in $TAG_NAME: $RELEASE_URL"
+                else
+                  note="Merged to main in $SERVER_URL/$REPO/commit/$sha"
+                fi
+                # Skip when this note is already on the issue. Otherwise a reopened issue would be
+                # closed again on every later push until the next release.
+                comments=$(gh api --paginate "repos/$REPO/issues/$n/comments" --jq '.[].body')
+                if grep -qF "$note" <<< "$comments"; then
+                  echo "Skip #$n (already noted: $note)"
+                  continue
+                fi
+                gh issue comment "$n" --repo "$REPO" --body "$note"
+                gh issue close "$n" --repo "$REPO" --reason completed
+              done
+            done <<< "$prs"
           done
