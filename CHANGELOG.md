@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.33.11](https://github.com/diazjhozua/tydee/compare/v1.33.10...v1.33.11) (2026-12-04)
+
+
+### Bug Fixes
+
+* **ci:** close Refs issues only for triage-or-higher authors ([3738c29](https://github.com/diazjhozua/tydee/commit/3738c29da32092cdf883df41871b43031c8e9e68))
+* **ci:** close Refs issues only for triage-or-higher authors ([63df777](https://github.com/diazjhozua/tydee/commit/63df7771481514a140fa17e9c6c3220f8a02bd56)), closes [#79](https://github.com/diazjhozua/tydee/issues/79)
+
 ## [1.33.10](https://github.com/diazjhozua/tydee/compare/v1.33.9...v1.33.10) (2026-12-03)
 
 
